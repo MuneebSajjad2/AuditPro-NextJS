@@ -64,6 +64,9 @@ const userSchema = new mongoose.Schema(
         },
         {
           validator: async function (value) {
+            if (this.role !== "AUDITOR") {
+              return true;
+            }
             if (this.role === "AUDITOR") {
               if (!value) return false;
 
@@ -77,6 +80,25 @@ const userSchema = new mongoose.Schema(
           },
           message:
             "Auditors must have the Internal Audit department as their home department.",
+        },
+        {
+          validator: async function (value) {
+            if (
+              this.role === "DEPARTMENT_HEAD" ||
+              this.role === "ACTION_OWNER"
+            ) {
+              if (!value) return false;
+
+              const department =
+                await Department.findById(value).select("code");
+
+              return department !== null && department.code !== "IA";
+            }
+
+            return true;
+          },
+          message:
+            "Department Heads and Action Owners must have an existing department other than Internal Audit.",
         },
       ],
     },
@@ -107,18 +129,27 @@ const userSchema = new mongoose.Schema(
         },
         {
           validator: async function (departments) {
-            if (this.role === "AUDITOR") {
-              for (const deptId of departments) {
-                const department =
-                  await Department.findById(deptId).select("code");
-                if (!department || department.code === "IA") {
-                  return false;
-                }
-              }
+            if (this.role !== "AUDITOR") {
               return true;
             }
+
+            for (const deptId of departments) {
+              const department =
+                await Department.findById(deptId).select("code");
+
+              if (!department || department.code === "IA") {
+                return false;
+              }
+              //Reject the home department ID with objectId comparison to avoid issues with ObjectId types
+              if (this.department && department._id.equals(this.department)) {
+                return false;
+              }
+            }
+
+            return true;
           },
         },
+        
       ],
     },
 

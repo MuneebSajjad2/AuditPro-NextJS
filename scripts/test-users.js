@@ -30,12 +30,30 @@ function report(name, success, details = "") {
   }
 }
 
+async function expectSuccess(name, operation) {
+  try {
+    await operation();
+    report(name, true, "Operation succeeded as expected");
+  } catch (error) {
+    report(name, false, `Unexpected error: ${error.message}`);
+  }
+}
+
 async function expectFailure(name, operation) {
   try {
     await operation();
+
     report(name, false, "Operation unexpectedly succeeded");
   } catch (error) {
-    report(name, true, error.message);
+    const isValidationError = error instanceof mongoose.Error.ValidationError;
+
+    const isDuplicateKeyError = error.code === 11000;
+
+    if (isValidationError || isDuplicateKeyError) {
+      report(name, true, error.message);
+    } else {
+      report(name, false, `Unexpected error: ${error.message}`);
+    }
   }
 }
 
@@ -125,10 +143,15 @@ async function runTests() {
       department: production._id,
     });
 
-    report(
-      "Create DEPARTMENT_HEAD with department",
-      departmentHead.department.toString() === production._id.toString(),
-    );
+    await expectSuccess("Create DEPARTMENT_HEAD with department", async () => {
+      await createUser({
+        name: "Valid Department Head",
+        email: testEmail("valid-head"),
+        password: "TestPassword123",
+        role: "DEPARTMENT_HEAD",
+        department: production._id,
+      });
+    });
 
     const actionOwner = await createUser({
       name: "Test Action Owner",
@@ -138,10 +161,15 @@ async function runTests() {
       department: finance._id,
     });
 
-    report(
-      "Create ACTION_OWNER with department",
-      actionOwner.department.toString() === finance._id.toString(),
-    );
+    await expectSuccess("Create ACTION_OWNER with department", async () => {
+      await createUser({
+        name: "Valid Action Owner",
+        email: testEmail("valid-owner"),
+        password: "TestPassword123",
+        role: "ACTION_OWNER",
+        department: finance._id,
+      });
+    });
 
     // 4. Test invalid roles and department rules
 
@@ -173,6 +201,19 @@ async function runTests() {
           role: "DEPARTMENT_HEAD",
         }).validate();
       },
+    );
+    await expectFailure(
+      "Reject Auditor assigning home department as additional department",
+      async () => {
+        await new User({
+          name: "Invalid IA Assignment Auditor",
+          email: testEmail("invalid-ia-assignment"),
+          password: "TestPassword123",
+          role: "AUDITOR",
+          department: ia._id,
+          assignedDepartments: [ia._id], // <-- Includes IA, so validator returns false
+        }).validate();
+      }
     );
 
     await expectFailure("Reject Super Admin with home department", async () => {
@@ -210,6 +251,7 @@ async function runTests() {
     // 01 DEC 2026 Start:
     await expectFailure(
       "Reject Auditor assigned to IA department",
+
       async () => {
         await new User({
           name: "Invalid IA Assignment Auditor",
@@ -237,8 +279,83 @@ async function runTests() {
         }).validate();
       },
     );
-
     // 1 DEC 2026 End
+
+    // 3 DEC 2026 Start: Test Auditor
+
+    let validAuditor;
+
+    await expectSuccess("Create Auditor with valid assignments", async () => {
+      validAuditor = await createUser({
+        name: "Valid Assignment Auditor",
+        email: testEmail("valid-assignment"),
+        password: "TestPassword123",
+        role: "AUDITOR",
+        department: ia._id,
+        assignedDepartments: [finance._id, production._id],
+      });
+    });
+
+    // Test 1: Home department
+    report(
+      "Auditor home department is IA",
+      validAuditor.department.toString() === ia._id.toString(),
+    );
+
+    // Test 2: Number of assigned departments
+    report(
+      "Auditor has two assigned departments",
+      validAuditor.assignedDepartments.length === 2,
+    );
+
+    // Test 3: Correct assigned departments
+    const assignedDepartmentIds = validAuditor.assignedDepartments.map((id) =>
+      id.toString(),
+    );
+
+    report(
+      "Auditor has Finance and Production assignments",
+      assignedDepartmentIds.includes(finance._id.toString()) &&
+        assignedDepartmentIds.includes(production._id.toString()),
+    );
+
+    // 3 DEC 2026 End
+
+    // 4 DEC 2026 Start
+
+    // Reject Finance as home department for Auditor
+
+    await expectFailure(
+      "Reject Auditor with Finance as home department",
+      async () => {
+        await new User({
+          name: "Invalid Finance Home Auditor",
+          email: testEmail("finance-home-auditor"),
+          password: "TestPassword123",
+          role: "AUDITOR",
+          department: finance._id, // <-- Invalid home department
+          assignedDepartments: [production._id],
+        }).validate();
+      },
+    );
+
+    await expectFailure(
+      "Reject Auditor with non-existent home department",
+      async () => {
+        const fakeDepartmentId = new mongoose.Types.ObjectId();
+
+        await new User({
+          name: "Invalid Home Department Auditor",
+          email: testEmail("invalid-home-department"),
+          password: "TestPassword123",
+          role: "AUDITOR",
+          department: fakeDepartmentId,
+          assignedDepartments: [finance._id],
+        }).validate();
+      },
+    );
+
+    // report
 
     // 5. Test duplicate email
     await expectFailure("Reject duplicate email", async () => {

@@ -42,7 +42,6 @@ async function expectSuccess(name, operation) {
 async function expectFailure(name, operation) {
   try {
     await operation();
-
     report(name, false, "Operation unexpectedly succeeded");
   } catch (error) {
     const isValidationError = error instanceof mongoose.Error.ValidationError;
